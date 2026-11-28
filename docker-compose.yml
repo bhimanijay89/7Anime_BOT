@@ -1,0 +1,54 @@
+# AnimePulse: app + PostgreSQL. Secrets come from your local `.env` (never baked into images).
+#   docker compose up -d --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-animepulse}
+      POSTGRES_DB: ${POSTGRES_DB:-animepulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your .env file}
+      TZ: Asia/Kolkata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # No `ports:` on purpose: the database is only reachable from other containers.
+
+  # One-shot, production-safe migrations (`prisma migrate deploy` only applies committed migrations;
+  # it never creates or resets anything like `migrate dev` does).
+  migrate:
+    build:
+      context: .
+      target: migrate
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-animepulse}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-animepulse}?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Kolkata
+      # Overrides any localhost DATABASE_URL from .env so the container reaches the compose database.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-animepulse}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-animepulse}?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 45s
+
+volumes:
+  postgres_data:

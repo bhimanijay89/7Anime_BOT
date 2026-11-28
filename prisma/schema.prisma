@@ -1,0 +1,148 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum SourceType {
+  RSS
+  API
+}
+
+enum ArticleStatus {
+  DISCOVERED   // stored, awaiting AI
+  PROCESSING   // AI in flight
+  READY        // AI accepted, awaiting publish
+  REJECTED     // AI/relevance filter rejected
+  FAILED       // permanent failure (retries exhausted)
+}
+
+enum PublishStatus {
+  PENDING      // reserved, Discord call not yet made
+  SENDING      // Discord call in flight (recoverable state)
+  PUBLISHED
+  FAILED
+}
+
+enum JobType {
+  FETCH_CYCLE
+  PROCESS_ARTICLE
+  PUBLISH_ARTICLE
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model NewsSource {
+  id                  String    @id @default(cuid())
+  name                String    @unique
+  type                SourceType @default(RSS)
+  url                 String    @unique
+  siteUrl             String?
+  enabled             Boolean   @default(false)
+  verifiedAt          DateTime?
+  lastFetchedAt       DateTime?
+  lastSuccessAt       DateTime?
+  lastError           String?
+  consecutiveFailures Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  articles            NewsArticle[]
+
+  @@index([enabled])
+}
+
+model NewsArticle {
+  id               String        @id @default(cuid())
+  sourceId         String
+  source           NewsSource    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  url              String
+  normalizedUrl    String        @unique
+  urlHash          String        @unique // SHA-256 of normalizedUrl
+  contentHash      String        // SHA-256 of normalized title (cross-source dedup aid)
+  guid             String?
+  title            String
+  description      String?
+  imageUrl         String?
+  publishedAt      DateTime?
+  status           ArticleStatus @default(DISCOVERED)
+  retryCount       Int           @default(0)
+  nextAttemptAt    DateTime      @default(now())
+  lastError        String?
+  rejectionReason  String?
+  // AI output
+  isAnime          Boolean?
+  category         String?
+  importance       String?
+  headline         String?
+  summaryEn        String?
+  summaryHinglish  String?
+  tags             String[]      @default([])
+  aiModel          String?
+  processedAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  published        PublishedNews[]
+
+  @@index([status, nextAttemptAt])
+  @@index([sourceId, publishedAt])
+  @@index([contentHash])
+}
+
+model PublishedNews {
+  id          String        @id @default(cuid())
+  articleId   String
+  article     NewsArticle   @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  guildId     String
+  channelId   String
+  messageId   String?
+  status      PublishStatus @default(PENDING)
+  attempts    Int           @default(0)
+  lastError   String?
+  publishedAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  // Core guarantee: one article per guild/channel.
+  @@unique([articleId, guildId, channelId])
+  @@index([guildId, status])
+  @@index([status, updatedAt])
+}
+
+model BotSettings {
+  guildId    String   @id
+  channelId  String?
+  paused     Boolean  @default(false)
+  language   String   @default("both")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model ProcessingJob {
+  id          String    @id @default(cuid())
+  type        JobType
+  status      JobStatus @default(PENDING)
+  lockKey     String?   // used for DB-backed distributed lock (unique while held)
+  lockedBy    String?
+  lockedUntil DateTime?
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  payload     Json?
+  result      Json?
+  lastError   String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([lockKey])
+  @@index([type, status])
+  @@index([status, lockedUntil])
+}
